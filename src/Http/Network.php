@@ -15,7 +15,7 @@ interface Network
     /**
      * POST form fields. With $saveTo the body is streamed to that file instead of memory.
      *
-     * @param  array<string, scalar>  $fields
+     * @param  array<string, mixed>  $fields
      */
     public function post(string $url, array $fields, int $timeout, bool $verifySsl, ?string $referer = null, ?string $saveTo = null): Response;
 

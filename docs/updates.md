@@ -41,6 +41,23 @@ php artisan license:update v9.2.0   # download and install
 
 ### Showing "update available" in your app
 
+One call covers the product and every add-on, so every screen should read it:
+
+```php
+$updates = License::updates();            // cached for a day; License::updates(fresh: true) asks now
+// null = never got an answer. Otherwise:
+// products: one row per product/add-on your licence unlocks — installed, latest, and versions[]
+//           (only the ones newer than what you run, highest first: version, title, description,
+//           release_type, is_private, dependencies, released_at)
+// plugins:  add-ons the licence may still install (product_id, name, key, version, path, dependency)
+```
+
+It sends each configured add-on's installed version and the product's own (`version_number`), and
+trusts only an answer signed by billing's key. When billing can't be reached, the last good list is
+kept. `DATABASE` mode only.
+
+The older per-product call still works:
+
 ```php
 $newer = License::updater()->available(config('app.version'), 'official'); // or 'pre_release', 'beta'
 // [] = up to date. Otherwise the public versions newer than yours, oldest first,

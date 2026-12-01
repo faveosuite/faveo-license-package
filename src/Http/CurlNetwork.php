@@ -20,7 +20,7 @@ final class CurlNetwork implements Network
         $headers = [];
         $ch = curl_init($url);
         curl_setopt_array($ch, [
-            CURLOPT_USERAGENT => 'phpmillion cURL', // billing's API expects this UA
+            CURLOPT_USERAGENT => 'Faveo-License-Client', // names us in billing's logs; some firewalls block an empty one
             CURLOPT_CONNECTTIMEOUT => min($timeout, 30),
             CURLOPT_TIMEOUT => $timeout,
             CURLOPT_POST => true,

@@ -162,3 +162,34 @@ it('reads the expiry dates billing sends when it sends no entitlements', functio
         ->and($status->expiresAt('support')?->format('Y-m-d'))->toBe('2026-07-31')
         ->and($status->expiresAt('license'))->toBeNull();
 });
+
+it('sends the installed version with every check, and no separate version call', function () {
+    $license = ($this->license)(['version' => '4.10.0']);
+    $license->install('a@b.test', 'CODE-1');
+    $license->verify(force: true);
+
+    $checks = array_values(array_filter($this->billing->requests, fn ($r) => str_contains($r['url'], '/api/license')));
+    expect(array_column(array_column($checks, 'fields'), 'version_number'))->toBe(['4.10.0', '4.10.0'])
+        ->and(array_filter($this->billing->requests, fn ($r) => str_contains($r['url'], 'update-latest-version')))->toBe([]);
+});
+
+it('reads billing\'s signed update list and refuses a forged one', function () {
+    $license = ($this->license)(['version' => '4.9']);
+    $license->install('a@b.test', 'CODE-1');
+    $list = (string) json_encode(['v' => 1, 'products' => [['product_id' => 7, 'installed' => '4.9', 'latest' => '4.10', 'versions' => [['version' => '4.10']]]], 'plugins' => []]);
+    $signature = $this->billing->sign('7|CODE-1|https://app.test|'.$list);
+    $this->billing->on('/api/updates', fn (array $f) => new Response([], (string) json_encode(['v' => 1, 'data' => $list, 'signature' => $signature])));
+
+    $updates = $license->updates([12 => '1.0']);
+    expect($updates['products'][0]['latest'])->toBe('4.10');
+    $sent = end($this->billing->requests)['fields'];
+    expect($sent['installed'])->toBe([12 => '1.0'])->and($sent['version_number'])->toBe('4.9');
+
+    $this->billing->on('/api/updates', fn (array $f) => new Response([], (string) json_encode(['v' => 1, 'data' => $list, 'signature' => base64_encode(str_repeat('x', 64))])));
+    expect($license->updates())->toBeNull(); // not signed by billing: never trusted
+});
+
+it('asks for no updates outside DATABASE mode', function () {
+    expect(($this->license)(['mode' => License::FILE, 'licenseFile' => tempDir().'/license.json'])->updates())->toBeNull()
+        ->and(array_filter($this->billing->requests, fn ($r) => str_contains($r['url'], '/api/updates')))->toBe([]);
+});

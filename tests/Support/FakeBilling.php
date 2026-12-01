@@ -21,14 +21,14 @@ final class FakeBilling implements Network
 
     public bool $down = false;
 
-    /** @var list<array{url: string, fields: array<string, scalar>}> */
+    /** @var list<array{url: string, fields: array<string, mixed>}> */
     public array $requests = [];
 
     public readonly string $secretKey;
 
     public readonly string $publicKey;
 
-    /** @var array<string, Closure(array<string, scalar>, ?string): Response> */
+    /** @var array<string, Closure(array<string, mixed>, ?string): Response> */
     private array $routes = [];
 
     public function __construct()
@@ -39,7 +39,7 @@ final class FakeBilling implements Network
         $this->now = time();
     }
 
-    /** @param  Closure(array<string, scalar>, ?string): Response  $handler */
+    /** @param  Closure(array<string, mixed>, ?string): Response  $handler */
     public function on(string $path, Closure $handler): self
     {
         $this->routes[$path] = $handler;
@@ -78,7 +78,7 @@ final class FakeBilling implements Network
     /**
      * A licence API reply signed like billing does.
      *
-     * @param  array<string, scalar>  $fields  the request
+     * @param  array<string, mixed>  $fields  the request
      * @param  array<mixed>  $data
      */
     public function licenceReply(array $fields, string $case, array $data = [], string $text = ''): Response
@@ -96,7 +96,7 @@ final class FakeBilling implements Network
     /**
      * Signed entitlements for notification_data, as billing sends them in DATABASE mode.
      *
-     * @param  array<string, scalar>  $fields
+     * @param  array<string, mixed>  $fields
      * @param  array<mixed>  $entitlements
      * @return array{entitlements: string, entitlements_signature: string}
      */

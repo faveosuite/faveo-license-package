@@ -1,6 +1,6 @@
 # Faveo Invoicing protocol
 
-What [Faveo Invoicing](https://github.com/faveosuite/faveo-invoicing-community) must send, for its developers. Everything new is signed with the same Ed25519 key as `license.json`. The existing endpoints and signatures stay as they are: `/api/licenseInstall`, `/api/licenseVerify`, `/api/ConnectionTest`, `/update-latest-version`, `/api/getVersions`, `/api/getAllVersions` and `/api/downloadFile`. The package doesn't use `/api/licenseScheme` (it creates its own `license_cache` table) or `/api/fetchQuery` (database changes are Laravel migrations).
+What [Faveo Invoicing](https://github.com/faveosuite/faveo-invoicing-community) must send, for its developers. Everything new is signed with the same Ed25519 key as `license.json`. The existing endpoints and signatures stay as they are: `/api/licenseInstall`, `/api/licenseVerify`, `/api/ConnectionTest`, `/api/getVersions`, `/api/getAllVersions` and `/api/downloadFile`. Every licence call also sends `version_number` (the installed version) when the app knows it; billing records it, so the package no longer calls `/update-latest-version`. Requests carry the user agent `Faveo-License-Client`. The package doesn't use `/api/licenseScheme` (it creates its own `license_cache` table) or `/api/fetchQuery` (database changes are Laravel migrations).
 
 ## Identity file
 
@@ -87,6 +87,16 @@ Two headers on the `/api/downloadFile` reply:
 - `archive_signature`: base64 Ed25519 over `"{product_id}|{version_number}|{archive_sha256}"`.
 
 Until Faveo Invoicing sends these, online clients need `updates.require_signed_archives = false`. Set that only temporarily.
+
+## Updates (one call)
+
+`POST /api/updates`, with the same fields and signature as `/api/licenseVerify`, plus `installed[<product_id>]=<version>` for each add-on the app runs. Faveo Invoicing checks it exactly like a verify (the installation must be activated), then answers in the **body** (it can be long):
+
+```json
+{"v": 1, "data": "<json string>", "signature": "<base64 Ed25519>", "kid": "<key id>"}
+```
+
+`signature` is over `product_id|license_code|root_url|data`, the same binding as the entitlements. `data` decodes to `{v, issued_at, products, plugins}`: `products` lists the product and every add-on the licence unlocks (never others), each with `installed`, `latest` and only the newer `versions` (highest first); `plugins` is the same list as `/api/licensedPlugins`. Refusals come back like a verify, in the `notification_case` header. Clients ignore keys they don't know; `v` goes up only on a breaking change.
 
 ## Licensed add-ons
 

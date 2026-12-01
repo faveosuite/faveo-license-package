@@ -288,6 +288,42 @@ final class LicenseManager
         );
     }
 
+    /**
+     * What's newer than what runs here, for the product and every add-on (see License::updates()):
+     * one signed call to billing, cached for a day so every update screen reads the same answer.
+     * $fresh asks billing now (the "check for updates" button). When billing can't be reached the
+     * last good answer is kept; null only when there never was one.
+     *
+     * @return array<string, mixed>|null  {v, issued_at, products, plugins}
+     */
+    public function updates(bool $fresh = false): ?array
+    {
+        $cache = $this->app->make('cache')->store();
+        $key = 'license-client.updates';
+        $cached = $cache->get($key);
+
+        if (! $fresh && is_array($cached)) {
+            return $cached;
+        }
+
+        // Each add-on this app has, with its installed version; the product's own goes as version_number.
+        $installed = [];
+        foreach ((array) $this->config->get('license-client.addons', []) as $name => $entry) {
+            $version = $this->installedVersion((string) $name);
+            if (is_array($entry) && (int) ($entry['product_id'] ?? 0) > 0 && $version !== null) {
+                $installed[(int) $entry['product_id']] = $version;
+            }
+        }
+
+        $data = $this->license()->updates($installed);
+        if ($data === null) {
+            return is_array($cached) ? $cached : null;
+        }
+        $cache->put($key, $data, now()->addDay());
+
+        return $data;
+    }
+
     /** The add-on whose product_id this is, from config or discovered identity files. */
     public function addonForProduct(int $productId): ?string
     {

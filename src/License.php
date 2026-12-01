@@ -161,6 +161,46 @@ final class License
     }
 
     /**
+     * What's newer than what runs here, in one call (POST /api/updates): for the product and every
+     * add-on its licence unlocks, only the releases newer than the installed version (highest first),
+     * plus the add-ons it may still install. Checked like verify() — the installation must be
+     * activated — and the answer is signed by billing's Ed25519 key over
+     * "product_id|license_code|root_url|<data>", so a forged list is never trusted.
+     * DATABASE mode only (FILE is offline; CLOUD updates centrally). No caching here: the caller does.
+     *
+     * @param  array<int, string>  $installed  add-on product id => its installed version; the main
+     *                                         product's own version goes as version_number
+     * @return array<string, mixed>|null  {v, issued_at, products, plugins}; null when billing can't be
+     *                                    reached, refuses, or the answer isn't signed by billing
+     */
+    public function updates(array $installed = []): ?array
+    {
+        if ($this->mode !== self::DATABASE || $this->configErrors()) {
+            return null;
+        }
+        $row = $this->store->get($this->pluginName);
+
+        if ($row === null || ! $this->rowIsValid($row)) {
+            return null;
+        }
+        /** @var array{root_url: string, client_email: string, license_code: string} $row */
+        $res = $this->network->post($this->serverUrl().'/api/updates', ['installed' => $installed] + $this->requestFields($row), 20, $this->verifySsl, $row['root_url']);
+        $body = $res->failed() ? null : json_decode($res->body, true);
+
+        if (! is_array($body) || ! is_string($body['data'] ?? null) || ! is_string($body['signature'] ?? null)) {
+            return null;
+        }
+        $kid = is_string($body['kid'] ?? null) ? $body['kid'] : null;
+
+        if (! $this->signedBy($this->productId.'|'.$row['license_code'].'|'.$row['root_url'].'|'.$body['data'], $body['signature'], $kid)) {
+            return null;
+        }
+        $data = json_decode($body['data'], true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    /**
      * Ask billing now (the "Refresh licence" button, or right after a limit is hit), at most once a
      * minute; calls in between are normal checks. FILE and CLOUD records can't be fetched: a check.
      */
@@ -421,8 +461,6 @@ final class License
             return $saved ?? $this->status($state, $reply['case'], checkedAt: $row['checked_at'], serverText: $reply['text'], data: $reply['data']);
         }
 
-        $this->reportVersion($row);
-
         return $this->saveActive($row, $entitlements, $reply['data']);
     }
 
@@ -618,14 +656,7 @@ final class License
     private function callServer(string $path, array $row, array $extra = []): array
     {
         $today = gmdate('Y-m-d', $this->now());
-        $res = $this->network->post($this->serverUrl().$path, $extra + [
-            'product_id' => $this->productId,
-            'client_email' => $row['client_email'],
-            'license_code' => $row['license_code'],
-            'root_url' => $row['root_url'],
-            'installation_hash' => hash('sha256', $row['root_url'].$row['client_email'].$row['license_code']),
-            'license_signature' => $this->signature($today.$row['root_url'].$row['client_email'].$row['license_code'].$this->productId),
-        ], 10, $this->verifySsl, $row['root_url']);
+        $res = $this->network->post($this->serverUrl().$path, $extra + $this->requestFields($row), 10, $this->verifySsl, $row['root_url']);
 
         if ($res->failed()) {
             return ['reached' => false, 'case' => 'notification_no_connection', 'text' => '', 'data' => []];
@@ -639,6 +670,27 @@ final class License
         $data = json_decode($res->header('notification_data') ?: '[]', true);
 
         return ['reached' => true, 'case' => $res->header('notification_case'), 'text' => $res->header('notification_text'), 'data' => is_array($data) ? $data : []];
+    }
+
+    /**
+     * What every licence call sends: who and where, signed for today, and the installed version
+     * (billing records it on every check; it used to need a separate update-latest-version call).
+     *
+     * @param  array{root_url: string, client_email: string, license_code: string}  $row
+     * @return array<string, mixed>
+     */
+    private function requestFields(array $row): array
+    {
+        $today = gmdate('Y-m-d', $this->now());
+
+        return [
+            'product_id' => $this->productId,
+            'client_email' => $row['client_email'],
+            'license_code' => $row['license_code'],
+            'root_url' => $row['root_url'],
+            'installation_hash' => hash('sha256', $row['root_url'].$row['client_email'].$row['license_code']),
+            'license_signature' => $this->signature($today.$row['root_url'].$row['client_email'].$row['license_code'].$this->productId),
+        ] + ($this->version !== null ? ['version_number' => $this->version] : []);
     }
 
     /** sha256 bound to billing's resolved IPs (billing computes the same). */
@@ -732,19 +784,6 @@ final class License
     private function serverIps(): array
     {
         return $this->network->ips(self::host($this->serverUrl()));
-    }
-
-    /** @param  array{root_url: string, license_code: string}  $row */
-    private function reportVersion(array $row): void
-    {
-        if ($this->version === null) {
-            return;
-        }
-        $this->network->post($this->serverUrl().'/update-latest-version?'.http_build_query([
-            'version' => $this->version,
-            'licenseCode' => $row['license_code'],
-            'url' => $row['root_url'],
-        ]), ['_' => 1], 10, $this->verifySsl); // best effort
     }
 
     /** Billing's answer → State. Updates/support expiry never block the app. */
