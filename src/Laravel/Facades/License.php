@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static void uninstall(string $addon = '')
  * @method static bool ok(string $addon = '')
  * @method static bool allows(string $feature, string $addon = '')
+ * @method static bool allowsPlugin(string $addon)
  * @method static int|null limit(string $name, string $addon = '')
  * @method static string|null value(string $name, string $addon = '')
  * @method static bool withinLimit(string $name, int $count, string $addon = '')

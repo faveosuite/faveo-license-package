@@ -2,6 +2,16 @@
 
 Plugins have their own licence and their own updates, and they can be installed separately, after the product. **No licence code goes into any plugin.** Faveo Invoicing writes an identity file into each plugin's download, the same way it does for the product, and the package finds them.
 
+## Is the plugin unlocked?
+
+The main licence's record lists every plugin it unlocks by product id (`plugins: {"302": "wht_app_pro"}`), including plugins bought on their own order once their licence is installed on this site. Check it with:
+
+```php
+License::allowsPlugin('whatsapp');   // the add-on's product_id (or old_product_id) is in the main record, and not ended
+```
+
+This needs no licence of the plugin's own and no extra call to billing: the main record is renewed daily.
+
 ## Discovering plugins
 
 Set once in the product's `config/license-client.php`:
