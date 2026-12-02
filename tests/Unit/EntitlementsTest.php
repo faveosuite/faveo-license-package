@@ -61,22 +61,3 @@ it('round-trips through the cache row', function () {
     expect($back->toArray())->toBe($e?->toArray())
         ->and(Entitlements::fromCache(Entitlements::unrestricted()->toArray())->present())->toBeFalse();
 });
-
-it('finds a plugin by any of its product ids, and stops it after its feature ends', function () {
-    $e = Entitlements::fromArray([
-        'features' => ['wht_app_pro', 'chat'], 'ends' => ['chat' => '2026-01-31'],
-        'plugins' => ['302' => 'wht_app_pro', '410' => 'chat'],
-    ]);
-
-    expect($e?->allowsPlugin(302))->toBeTrue()
-        ->and($e?->allowsPlugin(999, 302))->toBeTrue() // an old and the current product id
-        ->and($e?->allowsPlugin(999))->toBeFalse()
-        ->and($e?->allowsPlugin(410))->toBeFalse() // its feature ended
-        ->and(Entitlements::fromCache($e?->toArray() ?? [])->allowsPlugin(302))->toBeTrue();
-});
-
-it('rejects a plugin map that is not product id => feature code', function () {
-    expect(Entitlements::fromArray(['features' => [], 'plugins' => ['abc' => 'x']]))->toBeNull()
-        ->and(Entitlements::fromArray(['features' => [], 'plugins' => ['302' => 5]]))->toBeNull()
-        ->and(Entitlements::fromArray(['features' => []])?->allowsPlugin(302))->toBeFalse(); // older billing: none listed
-});

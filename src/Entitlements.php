@@ -22,7 +22,6 @@ final class Entitlements
      * @param  array<string, string>  $expires  name => Y-m-d
      * @param  array<string, string>  $values  select / text choices
      * @param  array<string, string>  $ends  feature => Y-m-d it stops on (a dated trial)
-     * @param  array<int, string>  $plugins  plugin product id => the feature that unlocks it
      */
     private function __construct(
         private readonly bool $present,
@@ -36,7 +35,6 @@ final class Entitlements
         public readonly ?DateTimeImmutable $renewAfter = null,   // ask billing for a fresh record after this
         public readonly ?DateTimeImmutable $validUntil = null,   // keep working without billing until this
         public readonly ?string $kid = null,                     // id of the key that signed it
-        private readonly array $plugins = [],
     ) {}
 
     /** Block format this client reads. Billing bumps `v` only for a change older clients can't read. */
@@ -72,18 +70,10 @@ final class Entitlements
         $expires = $data['expires'] ?? [];
         $values = $data['values'] ?? [];
         $ends = $data['ends'] ?? [];
-        $plugins = $data['plugins'] ?? []; // absent in records from billing before plugins were listed
 
         if (($data['v'] ?? self::VERSION) !== self::VERSION
-            || ! is_array($features) || ! is_array($limits) || ! is_array($expires) || ! is_array($values) || ! is_array($ends) || ! is_array($plugins)) {
+            || ! is_array($features) || ! is_array($limits) || ! is_array($expires) || ! is_array($values) || ! is_array($ends)) {
             return null;
-        }
-        $pluginCodes = [];
-        foreach ($plugins as $id => $code) {
-            if (! is_numeric($id) || (int) $id <= 0 || ! is_string($code)) {
-                return null;
-            }
-            $pluginCodes[(int) $id] = $code;
         }
         foreach ($values as $name => $value) {
             if (! is_string($name) || ! is_string($value)) {
@@ -122,7 +112,7 @@ final class Entitlements
 
         /** @var array<string, int|null> $limits */
         /** @var array<string, string> $values */
-        return new self(true, array_values(array_unique($features)), $limits, self::dates($expires), $issuedAt, $values, $ends, $version, $renewAfter, $validUntil, $kid, $pluginCodes);
+        return new self(true, array_values(array_unique($features)), $limits, self::dates($expires), $issuedAt, $values, $ends, $version, $renewAfter, $validUntil, $kid);
     }
 
     /**
@@ -139,7 +129,7 @@ final class Entitlements
         return self::fromArray($data) ?? self::none();
     }
 
-    /** @return array{present: bool, features: list<string>, limits: array<string, int|null>, values: array<string, string>, ends: array<string, string>, plugins: array<int, string>, expires: array<string, string>, issued_at: string|null, version: int, renew_after: string|null, valid_until: string|null, kid: string|null} */
+    /** @return array{present: bool, features: list<string>, limits: array<string, int|null>, values: array<string, string>, ends: array<string, string>, expires: array<string, string>, issued_at: string|null, version: int, renew_after: string|null, valid_until: string|null, kid: string|null} */
     public function toArray(): array
     {
         return [
@@ -148,7 +138,6 @@ final class Entitlements
             'limits' => $this->limits,
             'values' => $this->values,
             'ends' => $this->ends,
-            'plugins' => $this->plugins,
             'expires' => $this->expires,
             'issued_at' => $this->issuedAt?->format(DATE_ATOM),
             'version' => $this->version,
@@ -177,24 +166,6 @@ final class Entitlements
 
         return ! isset($this->ends[$feature])
             || new DateTimeImmutable($this->ends[$feature].' 23:59:59') >= ($now ?? new DateTimeImmutable);
-    }
-
-    /**
-     * A plugin, known by its product id (any of them, e.g. its current and an older one), is unlocked:
-     * its feature is granted and not past its end. Without an entitlements block everything is allowed.
-     */
-    public function allowsPlugin(int ...$productIds): bool
-    {
-        if (! $this->present) {
-            return true;
-        }
-        foreach ($productIds as $id) {
-            if (isset($this->plugins[$id]) && $this->allows($this->plugins[$id])) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** A select / text choice, e.g. value('data_region') → "eu". null = not set (use your safest default). */

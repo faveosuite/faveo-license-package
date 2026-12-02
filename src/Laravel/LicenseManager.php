@@ -289,21 +289,6 @@ final class LicenseManager
     }
 
     /**
-     * The add-on is unlocked by the main licence: billing lists it in the record by product id
-     * (its configured product_id, or old_product_id for one billing has since replaced). Plugins
-     * no longer need a licence of their own; the main record is checked daily and covers them all.
-     */
-    public function allowsPlugin(string $addon): bool
-    {
-        $entry = (array) $this->config->get("license-client.addons.$addon", []);
-        $ids = array_values(array_filter([(int) ($entry['product_id'] ?? 0), (int) ($entry['old_product_id'] ?? 0)]));
-
-        $status = $this->status();
-
-        return $ids !== [] && $status->ok() && $status->entitlements->allowsPlugin(...$ids);
-    }
-
-    /**
      * What's newer than what runs here, for the product and every add-on (see License::updates()):
      * one signed call to billing, cached for a day so every update screen reads the same answer.
      * $fresh asks billing now (the "check for updates" button). When billing can't be reached the
