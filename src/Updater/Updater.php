@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use Faveo\LicenseClient\Http\CurlNetwork;
 use Faveo\LicenseClient\Http\Network;
 use Faveo\LicenseClient\Http\Response;
+use Faveo\LicenseClient\Signature;
 use RecursiveIteratorIterator;
 use RuntimeException;
 use SplFileObject;
@@ -16,7 +17,9 @@ use Throwable;
 use ZipArchive;
 
 /**
- * Update client for Faveo billing (PHP Auto Update Script compatible API).
+ * Update client for Faveo billing: downloads, verifies and installs releases. What's new comes
+ * from License::updates() (one signed call); versions() / available() / version() / plugins() are
+ * the fallback for older billing.
  *
  * apply() runs the safe pipeline: lock → download → verify signature → inspect zip → preflight →
  * backup → before hook → extract → after hook. Extraction failure restores the backup automatically.
@@ -30,6 +33,7 @@ final class Updater
     /**
      * @param  array<string, list<string>>  $replaceDirs  dirs emptied before extracting when the archive ships
      *                                                    them, value = sub-paths to keep, e.g. ['vendor' => ['acme/state']]
+     * @param  list<string>  $previousPublicKeys  base64 keys still accepted while billing changes its key
      */
     public function __construct(
         private readonly string $serverUrl,
@@ -47,11 +51,19 @@ final class Updater
         private readonly ?string $tempDir = null,
         ?Network $network = null,
         private readonly ?string $lockFile = null,             // default <backupDir>/.lock; share one across updaters
+        private readonly array $previousPublicKeys = [],
     ) {
         $this->installDir = rtrim($installDir, '/\\');
         $this->network = $network ?? new CurlNetwork;
     }
 
+    /**
+     * Every version billing has for this product (unsigned list, /api/getAllVersions).
+     *
+     * @deprecated use License::updates() / LicenseManager::newer(); kept as the fallback for billing without /api/updates
+     *
+     * @throws UpdateException
+     */
     public function versions(): Reply
     {
         return $this->call('/api/getAllVersions');
@@ -61,11 +73,27 @@ final class Updater
      * Public versions newer than $current on the release channel, oldest first. Same rules as
      * billing's /version/latest: 'pre_release' adds pre-releases, 'beta' adds betas and pre-releases.
      *
+     * @deprecated use LicenseManager::newer(), which reads License::updates(); kept as its fallback for older billing
+     *
      * @return list<array<string, mixed>>
      *
      * @throws UpdateException
      */
     public function available(string $current, string $releaseType = 'official'): array
+    {
+        return self::newerReleases((array) ($this->versions()->data['product_versions'] ?? []), $current, $releaseType);
+    }
+
+    /**
+     * Rows newer than $current on the channel (beta ⊃ pre_release ⊃ official), private ones
+     * skipped, oldest first. A leading "v" and "_" separators are ignored when comparing.
+     *
+     * @internal shared by available() and LicenseManager::newer()
+     *
+     * @param  array<mixed>  $rows
+     * @return list<array<string, mixed>>
+     */
+    public static function newerReleases(array $rows, string $current, string $releaseType = 'official'): array
     {
         $channels = match ($releaseType) {
             'beta' => ['beta', 'pre_release', 'official'],
@@ -75,7 +103,7 @@ final class Updater
         $plain = fn (mixed $v): string => ltrim(str_replace('_', '.', (string) $v), 'vV.');
 
         $newer = array_values(array_filter(
-            (array) ($this->versions()->data['product_versions'] ?? []),
+            $rows,
             fn (mixed $row): bool => is_array($row)
                 && empty($row['is_private'])
                 && in_array($row['release_type'] ?? 'official', $channels, true)
@@ -86,16 +114,25 @@ final class Updater
         return $newer;
     }
 
+    /**
+     * One version's details (/api/getVersions).
+     *
+     * @deprecated use License::updates(), which lists each newer version; kept for billing without /api/updates
+     *
+     * @throws UpdateException
+     */
     public function version(string $version): Reply
     {
         return $this->call('/api/getVersions', ['version_number' => $version]);
     }
 
     /**
-     * Add-ons the customer of $licenseCode can install, from billing's signed /api/licensedPlugins.
+     * Add-ons the customer of $licenseCode can install, from billing's /api/licensedPlugins.
      * Each row: product_id, product_name, product_key, product_description, version, license_code,
      * path (the add-on's install folder) and dependency. Ask the main product's updater: billing
      * finds the customer from that licence, never from anything else the client sends.
+     *
+     * @deprecated use LicenseManager::installableAddons(), which reads License::updates(); kept as its fallback for older billing
      *
      * @return list<array<string, mixed>>
      *
@@ -149,7 +186,7 @@ final class Updater
      */
     public function openBundle(string $path): Bundle
     {
-        return Bundle::open($path, (string) $this->publicKey, $this->tempDir ?? sys_get_temp_dir());
+        return Bundle::open($path, (string) $this->publicKey, $this->tempDir ?? sys_get_temp_dir(), $this->previousPublicKeys);
     }
 
     /**
@@ -341,9 +378,9 @@ final class Updater
     private function verifyArchive(string $path, string $version, ?Response $res): void
     {
         $sha = strtolower($res?->header('archive_sha256') ?? '');
-        $sig = base64_decode($res?->header('archive_signature') ?? '', true);
+        $sig = $res?->header('archive_signature') ?? '';
 
-        if ($sha === '' || $sig === false || $sig === '') {
+        if ($sha === '' || $sig === '') {
             if ($this->requireSignedArchives) {
                 throw new UpdateException('archive_unsigned', 'Billing sent an unsigned archive; refusing to install it.');
             }
@@ -354,10 +391,8 @@ final class Updater
         if (! hash_equals($sha, (string) hash_file('sha256', $path))) {
             throw new UpdateException('archive_checksum_mismatch', 'The downloaded archive is corrupt (checksum mismatch).');
         }
-        $key = base64_decode((string) $this->publicKey, true);
 
-        if (! is_string($key) || strlen($key) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES || strlen($sig) !== SODIUM_CRYPTO_SIGN_BYTES
-            || ! sodium_crypto_sign_verify_detached($sig, $this->productId.'|'.$version.'|'.$sha, $key)) {
+        if (! Signature::valid($this->productId.'|'.$version.'|'.$sha, $sig, $this->publicKey, $this->previousPublicKeys)) {
             throw new UpdateException('archive_signature_invalid', 'The archive signature is invalid; refusing to install it.');
         }
     }
@@ -408,7 +443,7 @@ final class Updater
     /** Load every class the pipeline needs before vendor/ can move, so nothing depends on the autoloader. */
     private function preload(): void
     {
-        foreach ([Archive::class, Backup::class, Bundle::class, UpdateException::class, Reply::class, Response::class, RecursiveIteratorIterator::class] as $class) {
+        foreach ([Archive::class, Backup::class, Bundle::class, UpdateException::class, Reply::class, Response::class, Signature::class, RecursiveIteratorIterator::class] as $class) {
             class_exists($class);
         }
     }
@@ -451,6 +486,7 @@ final class Updater
         $res = $this->network->post(rtrim($this->serverUrl, '/').$path, $fields + [
             'product_id' => $this->productId,
             'product_key' => $this->productKey,
+            // ponytail: billing's isValidAfuRequest still requires it (even for downloadFile); drop once billing doesn't.
             'user_local_path' => $this->installDir,
             'script_signature' => $ips === '' ? '' : hash('sha256', $today.$this->productId.$this->productKey.$ips),
         ], $this->timeout, $this->verifySsl, null, $saveTo);

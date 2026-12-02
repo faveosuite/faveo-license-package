@@ -44,3 +44,11 @@ it('refuses update files that are not genuine or intact', function (Closure $mak
     }, 'archive_checksum_mismatch'],
     'bad manifest' => [fn () => $this->billing->makeBundle($this->tmp.'/b.zip', $this->update, ['sha256' => 'short']), 'bundle_invalid'],
 ]);
+
+it('accepts a file signed by a previous billing key only while that key is listed', function () {
+    $old = new FakeBilling;
+    $path = $old->makeBundle($this->tmp.'/old.zip', $this->update);
+
+    expect(Bundle::open($path, $this->billing->publicKey, $this->tmp, [$old->publicKey])->version)->toBe('v2')
+        ->and(fn () => ($this->open)($path))->toThrow(fn (UpdateException $e) => expect($e->case)->toBe('bundle_signature_invalid'));
+});

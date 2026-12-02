@@ -35,7 +35,7 @@ It is refused unless:
 ## Online licence: update from Faveo Invoicing
 
 ```bash
-php artisan license:update-check    # versions available, and the update period
+php artisan license:update-check    # newer versions, and the update period
 php artisan license:update v9.2.0   # download and install
 ```
 
@@ -53,23 +53,22 @@ $updates = License::updates();            // cached for a day; License::updates(
 ```
 
 It sends each configured add-on's installed version and the product's own (`version_number`), and
-trusts only an answer signed by billing's key. When billing can't be reached, the last good list is
-kept. `DATABASE` mode only.
+trusts only an answer signed by billing's key, issued within a day, in a format it knows. The last
+good list is kept for good and served while billing can't be reached; after a failed call billing
+isn't asked again for an hour (unless `fresh`). The cache is per licence code. `DATABASE` mode only.
 
-The older per-product call still works:
+For one product or add-on:
 
 ```php
-$newer = License::updater()->available(config('app.version'), 'official'); // or 'pre_release', 'beta'
-// [] = up to date. Otherwise the public versions newer than yours, oldest first,
-// each with its version, title, description and dependencies.
+$newer = License::newer('', config('app.version'), 'official'); // or 'pre_release', 'beta'; 'calendar' for an add-on
+// [] = up to date. Otherwise the public versions newer than yours, oldest first.
 
-$expires = License::expiresAt('updates');   // null = never
-$allowed = $expires === null || $expires > now();
+$allowed = License::updatesAllowed();   // valid licence and the update period hasn't ended
 ```
 
-`available()` talks to Faveo Invoicing, so only call it in `DATABASE` mode. In `FILE` mode, updates come from the update file.
-
-It replaces Faveo Invoicing's `/version/latest`, `/new-version-available` and `/api/billingRelease` calls, and `expiresAt('updates')` replaces `/v1/checkUpdatesExpiry`.
+On billing without `/api/updates`, `newer()` and `installableAddons()` fall back to the old
+`Updater::available()` / `plugins()` calls (deprecated, kept only for that). In `FILE` mode, updates
+come from the update file.
 
 ## After an update
 

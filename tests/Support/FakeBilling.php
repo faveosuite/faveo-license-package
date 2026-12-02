@@ -76,13 +76,17 @@ final class FakeBilling implements Network
     }
 
     /**
-     * A licence API reply signed like billing does.
+     * A licence API reply signed like billing does. A licence-ok answer carries a signed record, as
+     * billing always sends one; $record = false leaves it out.
      *
      * @param  array<string, mixed>  $fields  the request
      * @param  array<mixed>  $data
      */
-    public function licenceReply(array $fields, string $case, array $data = [], string $text = ''): Response
+    public function licenceReply(array $fields, string $case, array $data = [], string $text = '', bool $record = true): Response
     {
+        if ($record && $case === 'notification_license_ok' && ! array_key_exists('entitlements', $data)) {
+            $data += $this->entitlements($fields, ['v' => 1]);
+        }
         $sig = hash('sha256', implode('', self::IPS).$fields['product_id'].$fields['license_code'].$fields['client_email'].$fields['root_url'].gmdate('Y-m-d', $this->now));
 
         return new Response([
@@ -142,6 +146,7 @@ final class FakeBilling implements Network
             'license_support_date' => null,
             'license_ip' => '',
             'license_machine_id' => MachineId::hashedId((string) $productId),
+            'entitlements' => ['v' => 1, 'features' => []],
             'scheme_query' => ['product_schema' => base64_encode('CREATE TABLE x (y INT)')],
         ]);
         file_put_contents($path, json_encode(['license' => $payload, 'signature' => $this->sign($payload)]));

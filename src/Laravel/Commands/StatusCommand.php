@@ -44,13 +44,9 @@ final class StatusCommand extends Command
         $this->components->twoColumnDetail('Last full check', $date($status->checkedAt));
         $status->graceEndsAt && $this->components->twoColumnDetail('Grace ends', $date($status->graceEndsAt));
         $section('Entitlements');
-        $this->components->twoColumnDetail('Source', $e->present() ? 'from billing' : 'not sent by billing (all allowed)');
-
-        if ($e->present()) {
-            $this->components->twoColumnDetail('Features', implode(', ', $e->features()) ?: '—');
-            foreach ($e->limits() as $name => $limit) {
-                $this->components->twoColumnDetail("Limit: $name", (string) ($limit ?? 'unlimited'));
-            }
+        $this->components->twoColumnDetail('Features', implode(', ', $e->features()) ?: '—');
+        foreach ($e->limits() as $name => $limit) {
+            $this->components->twoColumnDetail("Limit: $name", (string) ($limit ?? 'unlimited'));
         }
 
         $section('Expiry');

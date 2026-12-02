@@ -83,8 +83,9 @@ Paths in `middleware.except` (default `license*`, `login`, `logout`) are never b
 
 Entitlements are the features, limits and expiry dates that Faveo Invoicing signs for each licence.
 
-- **No entitlements from Faveo Invoicing** (Faveo Invoicing not upgraded yet): every feature is allowed and every limit is unlimited.
-- **Entitlements sent:** access is **deny by default**. Unknown features are off and unknown limits are 0. `$status->entitlements->present()` tells you which case applies.
+- Access is **deny by default**: unknown features are off and unknown limits are 0.
+- Faveo Invoicing signs this record into every licence answer, licence file and CLOUD push. An answer without a valid signed record is never trusted: online it counts as a bad answer (grace on the cached record), a licence file without one is refused. There is no "allow everything" fallback.
+- **Signed status:** the record's `status` (`active`, `suspended`, `cancelled`, `expired`; absent = `active`) sets the state in every mode, also between checks and while billing is unreachable.
 - **Expiry dates:**
   - Only the **licence** expiry blocks the app.
   - The **updates** expiry controls which versions may be installed.
@@ -108,7 +109,7 @@ if (! License::withinLimit('agents', Agent::count() + 1)) {
 | `case` | Stable code such as `notification_invalid_domain`. It is the translation key for the message |
 | `needsActivation()` | A new licence file is needed (not activated, or the server or domain changed) |
 | `allows($feature)`, `limit($name)`, `value($name)`, `withinLimit($name, $n)`, `expiresAt($name)` | Entitlement checks. When the licence isn't `ok()`, features are denied, limits are 0 and values are null. A feature with an end date (a trial) is denied after that day, even offline |
-| `entitlements` | The `Entitlements` object, with `present()`, `features()` and `limits()` |
+| `entitlements` | The `Entitlements` object, with `features()`, `limits()` and `status` |
 | `checkedAt`, `graceEndsAt`, `graceStarted`, `cached` | When the last full check ran, when grace ends, whether this check started grace, and whether this answer came from the cache |
 | `errors` | Config or input codes (`config_*`, `input_*`) when the state is `Misconfigured` or the input was refused |
 | `serverText` | Faveo Invoicing's own text for the answer, if it sent one |

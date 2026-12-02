@@ -15,7 +15,9 @@ final class Status
      * @param  string  $case  stable notification_* / config_* code (translation key)
      * @param  list<string>  $errors  config_* / input_* codes when state is Misconfigured or input was refused
      * @param  string  $serverText  billing's own human text, if it sent one
-     * @param  array<mixed>  $data  extra payload (licence file fields, server data)
+     * @param  array<mixed>  $data  diagnostics only, not a stable API: the signed licence file's fields
+     *                              (FILE), billing's notification_data (DATABASE), or {error} when the
+     *                              cache couldn't be written. Read licence facts from $entitlements.
      */
     public function __construct(
         public readonly State $state,

@@ -31,7 +31,7 @@ LICENSE_FILE=storage/app/myproduct/license.json            # = license_file_path
 | `LICENSE_SALT` | `salt` | 16+ random characters, never change it |
 | `LICENSE_SERVER_URL` | `server_url` | Faveo Invoicing URL. Only needed without an identity file |
 | `LICENSE_PRODUCT_ID` | `product_id` | Only needed without an identity file |
-| `LICENSE_PUBLIC_KEY` | `public_key` | Only needed without an identity file |
+| `LICENSE_PUBLIC_KEY` | `public_key` | Required in every mode; only set here without an identity file |
 | `LICENSE_PRODUCT_KEY` | `updates.product_key` | Only needed without an identity file |
 | `LICENSE_MODE` | `mode` | `FILE` or `DATABASE` |
 | `LICENSE_ADDONS_DISCOVER` | `addons_discover` | Glob of plugin identity files |
@@ -70,7 +70,7 @@ LICENSE_FILE=storage/app/myproduct/license.json
 | `days` | `5` | Days between full checks (1-365). Between checks, verifying is a cache read |
 | `grace_days` | `7` | Online only: days to keep working while the product can't reach Faveo Invoicing (`0` = off) |
 | `retry_minutes` | `60` | Online only: how often the connection is retried during grace or after a refusal |
-| `report_version` | `null` | Online only: the installed version to report to Faveo Invoicing. `null` = don't report |
+| `report_version` | `null` | Deprecated: online checks always send `updates.current_version` (add-ons: their `version`); this is read only when that is `null` |
 | `allow_ip_access`, `root_ip`, `nameservers` | `false`, `''`, `[]` | Extra anti-spoofing checks. Each adds a DNS lookup per full check. Set only values that never change |
 
 ### Cache store

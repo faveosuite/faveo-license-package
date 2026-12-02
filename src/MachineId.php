@@ -13,6 +13,8 @@ use RuntimeException;
  *
  *     MachineId::id();
  *     MachineId::hashedId('my-app-id');
+ *
+ * @internal used by License for the machine binding; not part of the public API
  */
 final class MachineId
 {

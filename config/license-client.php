@@ -30,8 +30,8 @@ return [
     |--------------------------------------------------------------------------
     | server_url  Billing root URL, no trailing slash.
     | product_id  This product's ID in billing.
-    | public_key  Billing's Ed25519 public key (base64, 44 chars). Verifies license.json (FILE mode),
-    |             signed entitlements (DATABASE mode) and update archives.
+    | public_key  Billing's Ed25519 public key (base64, 44 chars). Required in every mode: verifies
+    |             license.json, the signed licence record, update lists, archives and update files.
     | verify_ssl  Only disable on hosts with a broken CA bundle.
     |
     | Leave any of these null to take it from the identity file.
@@ -61,7 +61,8 @@ return [
     |               Billing's record says how long it holds (valid_until) and that wins.
     |               A definite refusal (expired, suspended...) is never covered by grace.
     | retry_minutes How often to retry billing while in grace or after a refusal.
-    | report_version DATABASE mode: report the installed version to billing (null = don't).
+    | report_version Deprecated: the installed version is updates.current_version (add-ons: their
+    |               `version`), sent to billing on every online check. Read only when that is null.
     */
 
     'mode' => env('LICENSE_MODE'),
@@ -73,7 +74,7 @@ return [
     'retry_minutes' => 60,
     'report_version' => null,
 
-    // Extra anti-spoofing (each adds a DNS lookup per full check). Only set values that never change.
+    // Extra anti-spoofing (a DNS lookup before each billing call, never on cached checks). Only set values that never change.
     'allow_ip_access' => false,
     'root_ip' => '',
     'nameservers' => [],

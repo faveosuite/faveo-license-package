@@ -12,10 +12,14 @@ use Faveo\LicenseClient\Store\Store;
 use RuntimeException;
 
 /**
- * Licence client for Faveo billing (Auto PHP Licenser compatible API).
+ * Licence client for Faveo billing.
  *
  *   FILE mode     - offline: trusts a signed license.json (Ed25519), bound to domain + machine.
  *   DATABASE mode - online: asks billing every $days days; survives outages for $graceDays.
+ *   CLOUD mode    - hosted: stores the records billing pushes (accept()).
+ *
+ * Every mode trusts only billing's signed record (Ed25519 with public_key): its features, limits,
+ * dates and status ("active" | "suspended" | "cancelled" | "expired") decide the State.
  *
  * Either way a small sealed cache row lives in a Store so most verify() calls do no I/O beyond it.
  */
@@ -32,6 +36,9 @@ final class License
 
     /** refresh() hits billing at most this often; calls in between are normal checks. */
     private const REFRESH_SECONDS = 60;
+
+    /** updates() list format this client reads. */
+    private const UPDATES_VERSION = 1;
 
     private readonly Network $network;
 
@@ -50,7 +57,7 @@ final class License
         private readonly Store $store,
         private readonly string $mode = self::FILE,
         private readonly ?string $licenseFile = null,
-        private readonly ?string $publicKey = null,  // base64 Ed25519; FILE mode + signed entitlements
+        private readonly ?string $publicKey = null,  // base64 Ed25519; verifies every record billing signs (required)
         private readonly ?string $rootUrl = null,    // this app's URL; detected from the request when null
         private readonly int $days = 5,              // days between full checks (1-365)
         private readonly int $graceDays = 7,         // DATABASE: days to keep working while billing is unreachable; 0 = off
@@ -68,11 +75,6 @@ final class License
     ) {
         $this->network = $network ?? new CurlNetwork;
         $this->clock = $clock ?? time(...);
-    }
-
-    public function name(): string
-    {
-        return $this->pluginName;
     }
 
     /** Activate the licence on this installation. */
@@ -97,9 +99,12 @@ final class License
         if ($this->mode === self::FILE) {
             $license = $this->verifiedFile($rootUrl, $licenseCode);
 
-            return $license instanceof Status ? $license : $this->saveActive($row, $this->fileEntitlements($license), $license);
+            return $license instanceof Status ? $license : $this->saveRecord($row, $this->fileEntitlements($license), $license);
         }
 
+        if ($errors = $this->pinErrors()) {
+            return $this->misconfigured($errors);
+        }
         $reply = $this->callServer('/api/licenseInstall', $row, $this->pluginName !== '' ? ['isPlugin' => $this->pluginName] : []);
 
         if (! $reply['reached']) {
@@ -112,9 +117,13 @@ final class License
         }
         $entitlements = $this->serverEntitlements($reply['data'], $row);
 
-        return $entitlements === null
-            ? $this->status(State::Unreachable, 'notification_invalid_response')
-            : $this->saveActive($row, $entitlements, $reply['data']);
+        if ($entitlements === null) {
+            return $this->status(State::Unreachable, 'notification_invalid_response');
+        }
+        // A record billing signed as suspended / cancelled / expired isn't installed, like a refusal.
+        $refused = $this->recordStatus($entitlements, null, cached: false, data: $reply['data']);
+
+        return $refused->ok() ? $this->saveRecord($row, $entitlements, $reply['data']) : $refused;
     }
 
     /** Check the licence. Cheap on most calls: a full check only every $days days, or when $force. */
@@ -146,15 +155,12 @@ final class License
             if ($row['refusal'] !== null) {
                 return $this->status(self::stateFor($row['refusal']), $row['refusal'], checkedAt: $row['checked_at'], cached: true);
             }
-            $grace = $this->graceStatus($row, cached: true);
 
-            if ($grace->state === State::Grace) {
-                return $grace; // don't hit an unreachable billing on every request
-            }
+            return $this->graceStatus($row, cached: true); // grace or not: don't hit an unreachable billing on every request
         }
 
         if (! $force && $row['retry_at'] === null && $now < $this->renewAt($row)) {
-            return $this->status(State::Active, 'notification_license_ok', Entitlements::fromCache($row['entitlements']), $row['checked_at'], cached: true);
+            return $this->recordStatus(Entitlements::fromCache($row['entitlements']), $row['checked_at'], cached: true);
         }
 
         return $this->mode === self::FILE ? $this->fileCheck($row) : $this->serverCheck($row);
@@ -170,12 +176,13 @@ final class License
      *
      * @param  array<int, string>  $installed  add-on product id => its installed version; the main
      *                                         product's own version goes as version_number
-     * @return array<string, mixed>|null  {v, issued_at, products, plugins}; null when billing can't be
-     *                                    reached, refuses, or the answer isn't signed by billing
+     * @return array<string, mixed>|null {v, issued_at, products, plugins, purchasable}; null when billing
+     *                                   can't be reached, refuses, the answer isn't signed by billing,
+     *                                   isn't fresh (issued_at more than a day off) or is a newer format
      */
     public function updates(array $installed = []): ?array
     {
-        if ($this->mode !== self::DATABASE || $this->configErrors()) {
+        if ($this->mode !== self::DATABASE || $this->configErrors() || $this->pinErrors()) {
             return null;
         }
         $row = $this->store->get($this->pluginName);
@@ -196,8 +203,11 @@ final class License
             return null;
         }
         $data = json_decode($body['data'], true);
+        $issued = is_array($data) && is_string($data['issued_at'] ?? null) ? strtotime($data['issued_at']) : false;
 
-        return is_array($data) ? $data : null;
+        // Same freshness rule as the licence record: an old signed list replayed is refused.
+        return is_array($data) && is_int($data['v'] ?? null) && $data['v'] <= self::UPDATES_VERSION
+            && $issued !== false && abs($this->now() - $issued) <= self::DAY ? $data : null;
     }
 
     /**
@@ -251,7 +261,7 @@ final class License
             return $this->verify();
         }
 
-        return $this->saveActive([
+        return $this->saveRecord([
             'root_url' => $rootUrl,
             'client_email' => (string) ($row['client_email'] ?? ''),
             'license_code' => $licenseCode,
@@ -324,7 +334,7 @@ final class License
         }
         $email = $this->store->get($this->pluginName)['client_email'] ?? '';
 
-        return $this->saveActive([
+        return $this->saveRecord([
             'root_url' => $rootUrl,
             'client_email' => is_string($email) ? $email : '',
             'license_code' => (string) $license['license_code'],
@@ -356,7 +366,7 @@ final class License
         return ! $res->failed() && $res->body === '<connection_test>OK</connection_test>';
     }
 
-    /** @return list<string> config_* codes, empty when fine */
+    /** @return list<string> config_* codes, empty when fine. No I/O: DNS pins are checked before each billing call. */
     public function configErrors(): array
     {
         $errors = [];
@@ -390,16 +400,29 @@ final class License
             $errors[] = 'config_missing_license_file';
         }
 
-        if (($this->mode !== self::DATABASE || $this->publicKey) && ! self::validKey($this->publicKey)) {
+        // Every mode trusts only billing's signed record, so the key is always needed.
+        if (! self::validKey($this->publicKey)) {
             $errors[] = 'config_invalid_public_key';
         }
 
-        // Offline (FILE) never touches the network, not even DNS: these pins only guard billing calls.
-        if ($this->mode === self::DATABASE && $this->rootIp !== '' && ! in_array($this->rootIp, $this->serverIps(), true)) {
+        return $errors;
+    }
+
+    /**
+     * root_ip / nameservers pins: DNS lookups, so only right before billing is called (never on a
+     * cached verify(), and never in FILE mode).
+     *
+     * @return list<string>
+     */
+    private function pinErrors(): array
+    {
+        $errors = [];
+
+        if ($this->rootIp !== '' && ! in_array($this->rootIp, $this->serverIps(), true)) {
             $errors[] = 'config_ip_mismatch';
         }
 
-        if ($this->mode === self::DATABASE && $this->nameservers) {
+        if ($this->nameservers) {
             $actual = array_map(fn (array $r): string => strtolower((string) $r['target']), @dns_get_record(self::host($this->serverUrl()), DNS_NS) ?: []);
             $expected = array_map(strtolower(...), $this->nameservers);
             sort($actual);
@@ -432,7 +455,7 @@ final class License
         }
 
         // The signed file is authoritative; the cached licence code follows it.
-        return $this->saveActive([
+        return $this->saveRecord([
             'root_url' => (string) ($row['root_url'] ?? $url),
             'client_email' => (string) ($row['client_email'] ?? ''),
             'license_code' => (string) $license['license_code'],
@@ -442,6 +465,9 @@ final class License
     /** @param  array{root_url: string, client_email: string, license_code: string, checked_at: int, grace_since: int|null, retry_at: int|null, refusal: string|null, entitlements: array<mixed>}  $row */
     private function serverCheck(array $row): Status
     {
+        if ($errors = $this->pinErrors()) {
+            return $this->misconfigured($errors);
+        }
         $reply = $this->callServer('/api/licenseVerify', $row);
         $entitlements = $reply['reached'] ? $this->serverEntitlements($reply['data'], $row) : null;
 
@@ -461,7 +487,7 @@ final class License
             return $saved ?? $this->status($state, $reply['case'], checkedAt: $row['checked_at'], serverText: $reply['text'], data: $reply['data']);
         }
 
-        return $this->saveActive($row, $entitlements, $reply['data']);
+        return $this->saveRecord($row, $entitlements, $reply['data']);
     }
 
     /** @param  array{root_url: string, client_email: string, license_code: string, checked_at: int, grace_since: int|null, retry_at: int|null, refusal: string|null, entitlements: array<mixed>}  $row */
@@ -483,22 +509,29 @@ final class License
     /** @param  array{checked_at: int, grace_since: int|null, entitlements: array<mixed>}  $row */
     private function graceStatus(array $row, bool $cached): Status
     {
+        $record = $this->recordStatus(Entitlements::fromCache($row['entitlements']), $row['checked_at'], $cached);
+
+        if (! $record->ok()) {
+            return $record; // suspended / cancelled / expired: never covered by grace
+        }
         // Billing says how long its record holds (valid_until); older billing doesn't, so grace_days.
-        $validUntil = Entitlements::fromCache($row['entitlements'])->validUntil?->getTimestamp();
+        $validUntil = $record->entitlements->validUntil?->getTimestamp();
         $endsAt = $validUntil ?? ($row['grace_since'] ?? $this->now()) + $this->graceDays * self::DAY;
 
         if (($validUntil !== null || $this->graceDays > 0) && $this->now() < $endsAt) {
-            return $this->status(State::Grace, 'notification_license_grace', Entitlements::fromCache($row['entitlements']), $row['checked_at'], $endsAt, cached: $cached);
+            return $this->status(State::Grace, 'notification_license_grace', $record->entitlements, $row['checked_at'], $endsAt, cached: $cached);
         }
 
         return $this->status(State::Unreachable, 'notification_no_connection', checkedAt: $row['checked_at'], cached: $cached);
     }
 
     /**
+     * Store a trusted record; its own status decides the State (see recordStatus()).
+     *
      * @param  array{root_url: string, client_email: string, license_code: string}  $row
      * @param  array<mixed>  $data
      */
-    private function saveActive(array $row, Entitlements $entitlements, array $data): Status
+    private function saveRecord(array $row, Entitlements $entitlements, array $data): Status
     {
         $now = $this->now();
         $failed = $this->save([
@@ -506,7 +539,26 @@ final class License
             'entitlements' => $entitlements->toArray(),
         ] + $row);
 
-        return $failed ?? $this->status(State::Active, 'notification_license_ok', $entitlements, $now, data: $data);
+        return $failed ?? $this->recordStatus($entitlements, $now, cached: false, data: $data);
+    }
+
+    /**
+     * A trusted record's verdict: billing's signed status, then the licence's own expiry date.
+     *
+     * @param  array<mixed>  $data
+     */
+    private function recordStatus(Entitlements $entitlements, ?int $checkedAt, bool $cached, array $data = []): Status
+    {
+        $refusal = match ($entitlements->status) {
+            'suspended' => 'notification_license_suspended',
+            'cancelled' => 'notification_license_cancelled',
+            'expired' => 'notification_license_expired',
+            default => $entitlements->expired('license', $this->today()) ? 'notification_license_expired' : null,
+        };
+
+        return $refusal === null
+            ? $this->status(State::Active, 'notification_license_ok', $entitlements, $checkedAt, cached: $cached, data: $data)
+            : $this->status(self::stateFor($refusal), $refusal, checkedAt: $checkedAt, cached: $cached, data: $data);
     }
 
     /**
@@ -550,6 +602,11 @@ final class License
             return $corrupted;
         }
 
+        // Billing always signs an entitlements block into the file; one without (or malformed) is refused.
+        if (! is_array($license['entitlements'] ?? null) || Entitlements::fromArray($license['entitlements']) === null) {
+            return $corrupted;
+        }
+
         // Binding set in billing: comma-separated domains, or (IP-only binding) IPs. Neither = any host.
         $allowed = array_values(array_filter(array_map(
             fn (string $v): string => self::host(trim($v)),
@@ -582,9 +639,11 @@ final class License
             return $this->status(State::Invalid, 'notification_invalid_machine');
         }
 
-        // Only the licence expiry blocks the app; updates/support expiry are exposed via entitlements.
-        if ($this->fileEntitlements($license)->expired('license', $this->today())) {
-            return $this->status(State::Expired, 'notification_license_expired');
+        // The signed status and the licence expiry block the app; updates/support expiry are exposed via entitlements.
+        $refused = $this->recordStatus($this->fileEntitlements($license), null, cached: false);
+
+        if (! $refused->ok()) {
+            return $refused;
         }
 
         unset($license['scheme_query']);
@@ -601,33 +660,22 @@ final class License
             'support' => $license['license_support_date'] ?? null,
         ];
 
-        if (! is_array($license['entitlements'] ?? null)) {
-            return Entitlements::unrestricted($legacy);
-        }
-
-        // Signed together with the rest of the file, so no separate signature. A malformed block denies.
-        return Entitlements::fromArray($license['entitlements'] + ['expires' => $legacy]) ?? Entitlements::none();
+        // Signed together with the rest of the file, so no separate signature. Checked by verifiedLicense().
+        return Entitlements::fromArray((is_array($license['entitlements'] ?? null) ? $license['entitlements'] : []) + ['expires' => $legacy]) ?? Entitlements::none();
     }
 
     /**
      * DATABASE mode entitlements. notification_data isn't covered by billing's response signature,
      * so billing signs the block itself: Ed25519 over "product_id|license_code|root_url|<json>".
-     * Returns null when a block is present but can't be trusted.
+     * Returns null when the block is missing or can't be trusted: billing always sends one, so a
+     * licence-ok answer without it is treated like a bad signature (grace, never "allow all").
      *
      * @param  array<mixed>  $data
      * @param  array{root_url: string, license_code: string}  $row
      */
     private function serverEntitlements(array $data, array $row): ?Entitlements
     {
-        if (! array_key_exists('entitlements', $data)) {
-            return Entitlements::unrestricted([
-                'license' => $data['license_expire_date'] ?? null,
-                'updates' => $data['license_updates_date'] ?? null,
-                'support' => $data['license_support_date'] ?? null,
-            ]);
-        }
-
-        $json = $data['entitlements'];
+        $json = $data['entitlements'] ?? null;
         $sig = $data['entitlements_signature'] ?? null;
 
         $decoded = is_string($json) ? json_decode($json, true) : null;
@@ -701,35 +749,10 @@ final class License
         return $ips === '' ? '' : hash('sha256', $prefixIps ? $ips.$data : $data.$ips);
     }
 
-    /**
-     * Signed by billing's key, or a previous one still accepted. A record naming its key (kid) is
-     * checked against that key only; a kid matching none of ours fails.
-     */
+    /** Signed by billing's key, or a previous one still accepted (see Signature::valid()). */
     private function signedBy(string $message, string $signatureB64, ?string $kid = null): bool
     {
-        $sig = base64_decode($signatureB64, true);
-
-        if (! is_string($sig) || strlen($sig) !== SODIUM_CRYPTO_SIGN_BYTES) {
-            return false;
-        }
-
-        foreach ([$this->publicKey, ...$this->previousPublicKeys] as $keyB64) {
-            $key = base64_decode((string) $keyB64, true);
-
-            if (is_string($key) && strlen($key) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
-                && ($kid === null || hash_equals(self::keyId((string) $keyB64), $kid))
-                && sodium_crypto_sign_verify_detached($sig, $message, $key)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /** Billing's key id: the first 16 hex characters of sha256(base64 public key). */
-    private static function keyId(string $keyB64): string
-    {
-        return substr(hash('sha256', $keyB64), 0, 16);
+        return Signature::valid($message, $signatureB64, $this->publicKey, $this->previousPublicKeys, $kid);
     }
 
     /** @param  array<mixed>  $record */
@@ -771,13 +794,8 @@ final class License
         if (is_string($row['refusal'] ?? null)) {
             return $this->status(self::stateFor($row['refusal']), $row['refusal'], checkedAt: $checkedAt, cached: true);
         }
-        $entitlements = Entitlements::fromCache(is_array($row['entitlements'] ?? null) ? $row['entitlements'] : []);
 
-        if ($entitlements->expired('license', $this->today())) {
-            return $this->status(State::Expired, 'notification_license_expired', checkedAt: $checkedAt, cached: true);
-        }
-
-        return $this->status(State::Active, 'notification_license_ok', $entitlements, $checkedAt, cached: true);
+        return $this->recordStatus(Entitlements::fromCache(is_array($row['entitlements'] ?? null) ? $row['entitlements'] : []), $checkedAt, cached: true);
     }
 
     /** @return list<string> */

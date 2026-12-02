@@ -30,11 +30,12 @@ php artisan license:update --file=calendar-v1.2.0-offline.zip
 
 For online licences: `php artisan license:update v1.2.0 --addon=calendar`.
 
-To offer plugins to install in your UI:
+To offer plugins in your UI (both read the daily `License::updates()` list):
 
 ```php
-$plugins = License::updater()->plugins(License::license()->licenseCode());
+$plugins = License::installableAddons();
 // each row: product_id, product_name, product_key, product_description, version, license_code, path, dependency
+$forSale = License::purchasableAddons();   // product_id, product_name, product_description, version, buy_url (http/https); null = no list
 ```
 
 ## Licensing a plugin
@@ -48,6 +49,16 @@ License::install($email, $code, 'calendar');
 ```
 
 Or use `--addon=calendar` on the commands. Protect routes with `->middleware('license:calendar')`.
+
+Whether a plugin may run, and with which licence it updates:
+
+```php
+License::addonAllowed('calendar');     // the main record grants one of addons.calendar.features, else its own licence is valid
+License::updatesAllowed('calendar');   // valid licence and update period running; no own licence = the main one decides
+License::addonLicenseCode('calendar'); // its own code, else the main licence's
+```
+
+An own licence registered with the main code (old installs did that) doesn't count once the main record lists features. A plugin with no `features` configured goes by its own licence only.
 
 ## Rules
 

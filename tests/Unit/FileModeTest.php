@@ -126,3 +126,11 @@ it('never touches the network, not even DNS, with the offline licence', function
         ->and($license->verify(force: true)->ok())->toBeTrue()
         ->and($this->billing->requests)->toBe([]);
 });
+
+it('refuses a licence file without a signed entitlements block, and follows its signed status', function () {
+    $this->billing->writeLicenseFile($this->file, 7, ['entitlements' => null]);
+    expect(($this->license)()->install('', 'CODE-1')->case)->toBe('notification_license_corrupted');
+
+    $this->billing->writeLicenseFile($this->file, 7, ['entitlements' => ['v' => 1, 'status' => 'cancelled']]);
+    expect(($this->license)()->install('', 'CODE-1')->state)->toBe(State::Cancelled);
+});

@@ -21,7 +21,7 @@ What Faveo Invoicing must send for this package to work is in the [Server protoc
 
 ## Requirements
 
-- PHP 8.2+
+- PHP 8.3+
 - Laravel 12 or 13
 - PHP extensions: `curl`, `sodium`, `zip`, `json`
 

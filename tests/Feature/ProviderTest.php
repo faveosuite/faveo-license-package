@@ -25,7 +25,7 @@ it('stores the cache row in the license_cache table', function () {
 
     expect(License::install('a@b.test', 'CODE-1')->ok())->toBeTrue()
         ->and(DB::table('license_cache')->where('name', '')->exists())->toBeTrue()
-        ->and(License::allows('anything'))->toBeTrue(); // billing sent no entitlements
+        ->and(License::allows('anything'))->toBeFalse(); // deny by default
 });
 
 it('translates by case, then state', function () {
@@ -43,7 +43,7 @@ it('translates by case, then state', function () {
 it('builds add-on licences from config and rejects unknown ones', function () {
     config()->set('license-client.addons.calendar', ['product_id' => 12]);
 
-    expect(License::license('calendar')->name())->toBe('calendar')
+    expect(License::license('calendar'))->toBeInstanceOf(Faveo\LicenseClient\License::class)
         ->and(fn () => License::license('nope'))->toThrow(InvalidArgumentException::class);
 });
 

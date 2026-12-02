@@ -135,3 +135,12 @@ it('CLOUD mode stores pushed records, never calls billing, and keeps the newest'
     expect($cloud()->verify()->state)->toBe(State::Active) // nothing to renew
         ->and($this->billing->requests)->toBe([]);
 });
+
+it('CLOUD mode follows the status billing pushes', function () {
+    $cloud = ($this->license)(['mode' => License::CLOUD, 'serverUrl' => '']);
+    $json = (string) json_encode(['v' => 1, 'features' => ['sla'], 'version' => 2, 'status' => 'suspended']);
+
+    expect($cloud->accept('CODE-1', 'https://app.test', $json, $this->billing->sign('7|CODE-1|https://app.test|'.$json))->state)->toBe(State::Suspended)
+        ->and($cloud->verify()->state)->toBe(State::Suspended)
+        ->and($cloud->verify()->allows('sla'))->toBeFalse();
+});

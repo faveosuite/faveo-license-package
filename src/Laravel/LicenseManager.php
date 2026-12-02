@@ -13,6 +13,7 @@ use Faveo\LicenseClient\License;
 use Faveo\LicenseClient\Status;
 use Faveo\LicenseClient\Store\FileStore;
 use Faveo\LicenseClient\Store\Store;
+use Faveo\LicenseClient\Updater\UpdateException;
 use Faveo\LicenseClient\Updater\Updater;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -21,6 +22,7 @@ use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\DatabaseManager;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * The main product's licence and its add-ons, with the status memoised for the current request
@@ -86,6 +88,7 @@ final class LicenseManager
         $status = $this->license($addon)->install($email, $licenseCode, $rootUrl);
         $this->dispatch($addon, $status);
         unset($this->statuses[$addon]);
+        $this->forgetUpdates();
 
         return $status;
     }
@@ -155,6 +158,7 @@ final class LicenseManager
 
     public function uninstall(string $addon = ''): void
     {
+        $this->forgetUpdates();
         $this->license($addon)->uninstall();
         unset($this->statuses[$addon]);
     }
@@ -241,7 +245,8 @@ final class LicenseManager
             pluginName: $addon,
             machineScope: $addon === '' ? null : (string) ($main['product_id'] ?? ''),
             allowIpAccess: (bool) $get('allow_ip_access', false),
-            version: $get('report_version'),
+            // One installed-version key; report_version is its deprecated old name.
+            version: $this->installedVersion($addon) ?? (is_string($old = ($addon === '' ? $main : $over)['report_version'] ?? null) ? $old : null),
             verifySsl: (bool) $get('verify_ssl', true),
             rootIp: (string) $get('root_ip', ''),
             nameservers: array_values((array) $get('nameservers', [])),
@@ -285,43 +290,163 @@ final class LicenseManager
             tempDir: $get('temp_dir'),
             network: $this->network(),
             lockFile: "$backupDir/.lock",
+            previousPublicKeys: array_values(array_filter((array) $get('previous_public_keys', []), is_string(...))),
         );
     }
 
     /**
      * What's newer than what runs here, for the product and every add-on (see License::updates()):
-     * one signed call to billing, cached for a day so every update screen reads the same answer.
-     * $fresh asks billing now (the "check for updates" button). When billing can't be reached the
-     * last good answer is kept; null only when there never was one.
+     * one signed call to billing, fresh for a day so every update screen reads the same answer.
+     * $fresh asks billing now (the "check for updates" button). The last good answer is kept for
+     * good and served while billing can't be reached; after a failed call billing isn't asked again
+     * for an hour (unless $fresh). null only when there never was a good answer (or no licence).
      *
-     * @return array<string, mixed>|null  {v, issued_at, products, plugins}
+     * @return array<string, mixed>|null {v, issued_at, products, plugins, purchasable}
      */
     public function updates(bool $fresh = false): ?array
     {
+        if (($key = $this->updatesKey()) === null) {
+            return null;
+        }
         $cache = $this->app->make('cache')->store();
-        $key = 'license-client.updates';
-        $cached = $cache->get($key);
+        $last = $cache->get($key);
+        $last = is_array($last) && is_array($last['data'] ?? null) && is_int($last['fetched_at'] ?? null) ? $last : null;
+        $now = now()->getTimestamp();
 
-        if (! $fresh && is_array($cached)) {
-            return $cached;
+        if (! $fresh && (($last !== null && $now - $last['fetched_at'] < 86400) || $cache->has("$key.failed"))) {
+            return $last['data'] ?? null;
         }
 
         // Each add-on this app has, with its installed version; the product's own goes as version_number.
         $installed = [];
         foreach ((array) $this->config->get('license-client.addons', []) as $name => $entry) {
             $version = $this->installedVersion((string) $name);
+
             if (is_array($entry) && (int) ($entry['product_id'] ?? 0) > 0 && $version !== null) {
                 $installed[(int) $entry['product_id']] = $version;
             }
         }
 
         $data = $this->license()->updates($installed);
+
         if ($data === null) {
-            return is_array($cached) ? $cached : null;
+            $cache->put("$key.failed", true, now()->addHour());
+
+            return $last['data'] ?? null;
         }
-        $cache->put($key, $data, now()->addDay());
+        $cache->forever($key, ['data' => $data, 'fetched_at' => $now]);
+        $cache->forget("$key.failed");
 
         return $data;
+    }
+
+    /**
+     * The add-on may run: the main licence grants one of its `features` (addons.<addon>.features),
+     * or else the add-on has a licence of its own. Old installs registered plugins with the main
+     * licence code: such an "own" licence doesn't count once the main record lists features. An
+     * add-on with no `features` configured goes by its own licence only.
+     */
+    public function addonAllowed(string $addon): bool
+    {
+        if (! $this->configured($addon)) {
+            return false;
+        }
+        $features = array_filter((array) ($this->settings($addon)['features'] ?? []), is_string(...));
+        $main = $this->status();
+
+        foreach ($features as $feature) {
+            if ($main->allows($feature)) {
+                return true;
+            }
+        }
+        $own = $this->license($addon)->licenseCode();
+
+        if ($own === null || ($features !== [] && $main->ok() && $main->entitlements->features() !== [] && $own === $this->license()->licenseCode())) {
+            return false;
+        }
+
+        return $this->status($addon)->ok();
+    }
+
+    /** Updates may be installed: the licence is valid and its update period hasn't ended. An add-on without its own licence goes by the main one. */
+    public function updatesAllowed(string $addon = ''): bool
+    {
+        $status = $this->status($this->ownLicenseCode($addon) !== null ? $addon : '');
+
+        return $status->ok() && ! $status->entitlements->expired('updates');
+    }
+
+    /** The licence code an add-on downloads and updates with: its own, else the main licence's. */
+    public function addonLicenseCode(string $addon): ?string
+    {
+        return $this->ownLicenseCode($addon) ?? $this->license()->licenseCode();
+    }
+
+    /**
+     * Public releases of the product ('') or an add-on newer than $current on the channel
+     * ('official', 'pre_release' adds pre-releases, 'beta' adds both), oldest first. Read from
+     * updates(); falls back to Updater::available() on billing without /api/updates.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws UpdateException only from that fallback
+     */
+    public function newer(string $addon, string $current, string $channel = 'official'): array
+    {
+        $list = $this->updates();
+
+        if ($list === null) {
+            return $this->updater($addon)->available($current, $channel);
+        }
+        $productId = (int) ($this->settings($addon)['product_id'] ?? 0);
+
+        foreach ((array) ($list['products'] ?? []) as $row) {
+            if (is_array($row) && (int) ($row['product_id'] ?? 0) === $productId) {
+                return Updater::newerReleases((array) ($row['versions'] ?? []), $current, $channel);
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * Add-ons this licence may still install (product_id, product_name, product_key, version,
+     * license_code, path, dependency), from updates(); billing's /api/licensedPlugins on older billing.
+     *
+     * @return list<array<string, mixed>>
+     *
+     * @throws UpdateException only from that fallback
+     */
+    public function installableAddons(bool $fresh = false): array
+    {
+        $list = $this->updates($fresh);
+
+        if ($list === null) {
+            return $this->updater()->plugins((string) $this->license()->licenseCode());
+        }
+
+        return array_values(array_filter((array) ($list['plugins'] ?? []), is_array(...)));
+    }
+
+    /**
+     * Add-ons that work with this product but the licence doesn't include, each with where to buy
+     * it (product_id, product_name, product_description, version, buy_url — http/https only), from
+     * updates(). null when there is no list (or billing sends none), so callers keep what they show.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    public function purchasableAddons(bool $fresh = false): ?array
+    {
+        $list = $this->updates($fresh);
+
+        if ($list === null || ! is_array($list['purchasable'] ?? null)) {
+            return null;
+        }
+
+        return array_values(array_filter($list['purchasable'], fn (mixed $row): bool => is_array($row)
+            && is_string($url = $row['buy_url'] ?? null)
+            && preg_match('#^https?://#i', $url) === 1
+            && filter_var($url, FILTER_VALIDATE_URL) !== false));
     }
 
     /** The add-on whose product_id this is, from config or discovered identity files. */
@@ -344,6 +469,38 @@ final class LicenseManager
             : ((array) $this->config->get("license-client.addons.$addon", []))['version'] ?? null;
 
         return is_string($version) && $version !== '' ? $version : null;
+    }
+
+    /** The updates() cache key: per product and licence, so a licence change never serves another's list. */
+    private function updatesKey(): ?string
+    {
+        $code = $this->license()->licenseCode();
+
+        return $code === null ? null : 'license-client.updates.'.(int) ($this->settings('')['product_id'] ?? 0).'.'.hash('sha256', $code);
+    }
+
+    private function forgetUpdates(): void
+    {
+        try {
+            if (($key = $this->updatesKey()) !== null) {
+                $cache = $this->app->make('cache')->store();
+                $cache->forget($key);
+                $cache->forget("$key.failed");
+            }
+        } catch (Throwable) {
+            // The cache may not exist yet (install runs from a migration); the key is per licence anyway.
+        }
+    }
+
+    private function configured(string $addon): bool
+    {
+        return $addon !== '' && is_array(((array) $this->config->get('license-client.addons', []))[$addon] ?? null);
+    }
+
+    /** The add-on's own installed licence code; null for '' or an add-on without one. */
+    private function ownLicenseCode(string $addon): ?string
+    {
+        return $this->configured($addon) ? $this->license($addon)->licenseCode() : null;
     }
 
     /**

@@ -4,14 +4,11 @@ declare(strict_types=1);
 
 use Faveo\LicenseClient\Entitlements;
 
-it('allows everything when billing sent no entitlements', function () {
-    $e = Entitlements::unrestricted(['updates' => '2000-01-01', 'support' => '0000-00-00']);
-
-    expect($e->present())->toBeFalse()
-        ->and($e->allows('anything'))->toBeTrue()
-        ->and($e->limit('agents'))->toBeNull()
-        ->and($e->expired('updates'))->toBeTrue()
-        ->and($e->expiresAt('support'))->toBeNull();
+it('reads billing\'s signed status; absent (older billing) is active', function () {
+    expect(Entitlements::fromArray([])?->status)->toBe('active')
+        ->and(Entitlements::fromArray(['status' => 'suspended'])?->status)->toBe('suspended')
+        ->and(Entitlements::none()->allows('anything'))->toBeFalse()
+        ->and(Entitlements::none()->limit('agents'))->toBe(0);
 });
 
 it('denies by default once billing sends a block', function () {
@@ -36,6 +33,7 @@ it('rejects malformed blocks instead of treating them as unrestricted', function
     'newer format' => [['v' => 2, 'features' => ['sla']]],
     'non-string value' => [['values' => ['data_region' => 1]]],
     'bad end date' => [['ends' => ['chat' => 'soon']]],
+    'unknown status' => [['status' => 'paused']],
 ]);
 
 it('reads chosen values and switches a dated feature off after its end day', function () {
@@ -55,9 +53,8 @@ it('reads chosen values and switches a dated feature off after its end day', fun
 });
 
 it('round-trips through the cache row', function () {
-    $e = Entitlements::fromArray(['features' => ['sla'], 'limits' => ['agents' => 5], 'values' => ['data_region' => 'eu'], 'ends' => ['sla' => '2030-01-01'], 'expires' => ['updates' => '2030-01-01'], 'issued_at' => '2026-09-25T10:00:00Z']);
+    $e = Entitlements::fromArray(['features' => ['sla'], 'limits' => ['agents' => 5], 'values' => ['data_region' => 'eu'], 'ends' => ['sla' => '2030-01-01'], 'expires' => ['updates' => '2030-01-01'], 'issued_at' => '2026-09-25T10:00:00Z', 'status' => 'cancelled']);
     $back = Entitlements::fromCache((array) $e?->toArray());
 
-    expect($back->toArray())->toBe($e?->toArray())
-        ->and(Entitlements::fromCache(Entitlements::unrestricted()->toArray())->present())->toBeFalse();
+    expect($back->toArray())->toBe($e?->toArray())->and($back->status)->toBe('cancelled');
 });

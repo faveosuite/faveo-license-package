@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Faveo\LicenseClient\Updater;
 
 use DateTimeImmutable;
+use Faveo\LicenseClient\Signature;
 use ZipArchive;
 
 /**
@@ -33,8 +34,12 @@ final class Bundle
         @unlink($this->archivePath);
     }
 
-    /** @throws UpdateException */
-    public static function open(string $path, string $publicKey, string $tempDir): self
+    /**
+     * @param  list<string>  $previousPublicKeys  base64 keys still accepted while billing changes its key
+     *
+     * @throws UpdateException
+     */
+    public static function open(string $path, string $publicKey, string $tempDir, array $previousPublicKeys = []): self
     {
         $invalid = new UpdateException('bundle_invalid', 'This is not an update file from billing.');
         $zip = new ZipArchive;
@@ -45,16 +50,13 @@ final class Bundle
 
         try {
             $manifestJson = $zip->getFromName('manifest.json');
-            $signature = base64_decode((string) $zip->getFromName('manifest.sig'), true);
-            $key = base64_decode($publicKey, true);
+            $signature = (string) $zip->getFromName('manifest.sig');
 
             if (! is_string($manifestJson) || $zip->locateName('update.zip') === false) {
                 throw $invalid;
             }
 
-            if (! is_string($signature) || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES
-                || ! is_string($key) || strlen($key) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
-                || ! sodium_crypto_sign_verify_detached($signature, $manifestJson, $key)) {
+            if (! Signature::valid($manifestJson, $signature, $publicKey, $previousPublicKeys)) {
                 throw new UpdateException('bundle_signature_invalid', 'The update file is not signed by billing, or was changed after signing.');
             }
 

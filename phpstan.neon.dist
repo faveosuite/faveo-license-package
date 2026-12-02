@@ -5,5 +5,5 @@ parameters:
         - database
     tmpDir: build/phpstan
     type_coverage:
-        # typed class constants need PHP 8.3; the package supports PHP 8.2 (Laravel 12's minimum)
+        # older constants are untyped; new ones are typed (PHP 8.3+)
         constant_type: 0
