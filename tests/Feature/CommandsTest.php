@@ -8,6 +8,7 @@ use Faveo\LicenseClient\Laravel\Events\UpdateFailed;
 use Faveo\LicenseClient\Laravel\IdentityFile;
 use Faveo\LicenseClient\Laravel\LicenseManager;
 use Faveo\LicenseClient\Laravel\UpdateRunner;
+use Faveo\LicenseClient\Tests\Support\FakeBilling;
 use Faveo\LicenseClient\Updater\UpdateException;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\Event;
@@ -44,7 +45,7 @@ describe('license:update', function () {
     });
 
     it('never downloads from billing with the offline licence', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
 
         $this->artisan('license:update', ['version' => 'v2'])->expectsOutputToContain('offline licence')->assertFailed();
@@ -61,7 +62,7 @@ describe('license:update', function () {
     });
 
     it('installs an offline update file, fires UpdateApplied, and rolls back', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         Event::fake([UpdateApplied::class]);
 
@@ -74,7 +75,7 @@ describe('license:update', function () {
     });
 
     it('refuses update files it must not install', function (array $manifest, string $message, array $license = []) {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, $license + ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, $license + FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         config()->set('license-client.updates.current_version', 'v5');
 
@@ -84,18 +85,18 @@ describe('license:update', function () {
         'other customer' => [['license_code' => 'OTHER', 'version' => 'v9'], 'different licence'],
         'another product of theirs' => [['product_id' => 8, 'license_code' => 'OTHER-PRODUCT-CODE', 'version' => 'v9'], 'different licence'],
         'downgrade' => [['version' => 'v4'], 'older than the installed version'],
-        'released after update period' => [['version' => 'v9', 'released_at' => '2026-09-01'], 'after your update period ended', ['license_updates_date' => '2026-08-31']],
+        'released after update period' => [['version' => 'v9', 'released_at' => '2026-09-01'], 'after your update period ended', FakeBilling::updatesUntil('2026-08-31')],
     ]);
 
     it('allows a version released inside the update period even after it ended', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2026-09-10']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2026-09-10'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
 
         $this->artisan('license:update', ['--file' => ($this->bundle)(['released_at' => '2026-09-01'])])->assertSuccessful();
     });
 
     it('installs a new plugin from its update file, with its own backups, and then discovers it', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         $identity = (string) json_encode(['addon' => 'calendar', 'product_id' => 12, 'version' => 'v1', 'license_file' => 'plugins/Calendar/license.json']);
         $plugin = makeZip($this->root.'/../'.basename($this->root).'-cal.zip', ['plugins/Calendar/Plugin.php' => 'cal', 'plugins/Calendar/license-client.json' => $identity]);
@@ -119,7 +120,7 @@ describe('license:update', function () {
     });
 
     it('never applies the product\'s replace_dirs to a plugin update', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         mkdir($this->root.'/vendor/app-package', 0777, true);
         file_put_contents($this->root.'/vendor/app-package/keep.php', 'product code');
@@ -131,7 +132,7 @@ describe('license:update', function () {
     });
 
     it('never runs a plugin update while the product is updating', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         $dir = $this->root.'/../'.basename($this->root).'-backups';
         mkdir($dir, 0777, true);
@@ -144,7 +145,7 @@ describe('license:update', function () {
     });
 
     it('stays in maintenance mode when migrations fail after the files changed', function () {
-        $this->billing->writeLicenseFile($this->licenseFile, 7, ['license_updates_date' => '2999-01-01']);
+        $this->billing->writeLicenseFile($this->licenseFile, 7, FakeBilling::updatesUntil('2999-01-01'));
         $this->artisan('license:install', ['code' => 'CODE-1']);
         config()->set('license-client.updates.maintenance', true);
         config()->set('license-client.updates.run_migrations', true);

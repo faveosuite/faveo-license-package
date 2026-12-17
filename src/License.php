@@ -654,14 +654,14 @@ final class License
     /** @param  array<string, mixed>  $license */
     private function fileEntitlements(array $license): Entitlements
     {
-        $legacy = [
-            'license' => $license['license_expire_date'] ?? null,
-            'updates' => $license['license_updates_date'] ?? null,
-            'support' => $license['license_support_date'] ?? null,
-        ];
-
         // Signed together with the rest of the file, so no separate signature. Checked by verifiedLicense().
-        return Entitlements::fromArray((is_array($license['entitlements'] ?? null) ? $license['entitlements'] : []) + ['expires' => $legacy]) ?? Entitlements::none();
+        // Updates, support and any other dates come only from its expires; the licence expiry is also a
+        // plain field of the file, used when expires doesn't carry it.
+        $entitlements = is_array($license['entitlements'] ?? null) ? $license['entitlements'] : [];
+        $entitlements['expires'] = (is_array($entitlements['expires'] ?? null) ? $entitlements['expires'] : [])
+            + ['license' => $license['license_expire_date'] ?? null];
+
+        return Entitlements::fromArray($entitlements) ?? Entitlements::none();
     }
 
     /**
@@ -808,7 +808,7 @@ final class License
     private static function stateFor(string $case): State
     {
         return match ($case) {
-            'notification_license_ok', 'notification_updates_expired', 'notification_support_expired' => State::Active,
+            'notification_license_ok' => State::Active,
             'notification_license_expired' => State::Expired,
             'notification_license_suspended' => State::Suspended,
             'notification_license_cancelled' => State::Cancelled,

@@ -142,14 +142,23 @@ final class FakeBilling implements Network
             'product_id' => $productId,
             'license_status' => 1,
             'license_expire_date' => '2999-01-01 00:00:00',
-            'license_updates_date' => '2000-01-01',
-            'license_support_date' => null,
             'license_ip' => '',
             'license_machine_id' => MachineId::hashedId((string) $productId),
-            'entitlements' => ['v' => 1, 'features' => []],
+            // As billing signs it: the dates in expires (updates ended long ago here)
+            'entitlements' => ['v' => 1, 'features' => [], 'expires' => ['updates' => '2000-01-01']],
             'scheme_query' => ['product_schema' => base64_encode('CREATE TABLE x (y INT)')],
         ]);
         file_put_contents($path, json_encode(['license' => $payload, 'signature' => $this->sign($payload)]));
+    }
+
+    /**
+     * The entitlements block of a licence file whose updates end on $date (null = never), as billing signs it.
+     *
+     * @return array{entitlements: array<string, mixed>}
+     */
+    public static function updatesUntil(?string $date): array
+    {
+        return ['entitlements' => ['v' => 1, 'features' => [], 'expires' => ['updates' => $date]]];
     }
 
     /**

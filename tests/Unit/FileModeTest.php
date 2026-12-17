@@ -93,13 +93,13 @@ it('rebuilds a missing cache row from the file', function () {
 });
 
 it('reads entitlements signed inside the file', function () {
-    $this->billing->writeLicenseFile($this->file, 7, ['entitlements' => ['features' => ['sla'], 'limits' => ['agents' => 3]]]);
+    $this->billing->writeLicenseFile($this->file, 7, ['entitlements' => ['features' => ['sla'], 'limits' => ['agents' => 3], 'expires' => ['updates' => '2000-01-01']]]);
     $status = ($this->license)()->install('', 'CODE-1');
 
     expect($status->allows('sla'))->toBeTrue()
         ->and($status->allows('reports'))->toBeFalse()
         ->and($status->limit('agents'))->toBe(3)
-        ->and($status->entitlements->expired('updates'))->toBeTrue(); // legacy dates still apply
+        ->and($status->entitlements->expired('updates'))->toBeTrue(); // dates come from the signed block
 });
 
 it('refuses web requests from a host that is not licensed', function () {
